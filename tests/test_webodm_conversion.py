@@ -64,6 +64,29 @@ class ConversionTests(unittest.TestCase):
                 with self.assertRaises((ValueError, FileNotFoundError)):
                     preparation.ManifestTask(root)
 
+    def test_multi_picture_jpegs_are_accepted_and_mismatches_name_the_image(self):
+        # DJI cameras write JPEGs with an embedded second frame; Pillow reports them as MPO, not JPEG.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'source'
+            self.fixture(root)
+            primary, second = Image.new('RGB', (20, 10), (1, 2, 3)), Image.new('RGB', (2, 1))
+            primary.save(root / 'a.jpg', format='MPO', save_all=True, append_images=[second])
+            with Image.open(root / 'a.jpg') as im:
+                self.assertEqual((im.format, im.size), ('MPO', (20, 10)))
+            preparation.ManifestTask(root)   # accepted
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'source'
+            self.fixture(root)
+            Image.new('RGB', (10, 20)).save(root / 'a.jpg')   # rotated relative to the camera
+            with self.assertRaisesRegex(ValueError, r'Image a\.jpg is JPEG 10x20 but camera v2 cam is 20x10'):
+                preparation.ManifestTask(root)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'source'
+            self.fixture(root)
+            Image.new('RGB', (20, 10)).save(root / 'a.jpg', format='PNG')   # wrong container, right size
+            with self.assertRaisesRegex(ValueError, r'Image a\.jpg is PNG 20x10'):
+                preparation.ManifestTask(root)
+
     @unittest.skipUnless(shutil.which('pdal'), 'PDAL is required for runtime integration test')
     def test_preparation_real_pdal_and_colmap_layout(self):
         with tempfile.TemporaryDirectory() as tmp:

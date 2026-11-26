@@ -112,8 +112,12 @@ class ManifestTask:
             with warnings.catch_warnings():
                 warnings.simplefilter('error', Image.DecompressionBombWarning)
                 with Image.open(self.images[name]) as im:
-                    if im.format != 'JPEG' or im.size != (camera['width'], camera['height']):
-                        raise ValueError('Image dimensions/format do not match camera')
+                    # DJI (and many phone) JPEGs carry a second embedded frame, which Pillow reports as MPO;
+                    # the primary frame is an ordinary baseline/progressive JPEG and decodes as such.
+                    if im.format not in ('JPEG', 'MPO') or im.size != (camera['width'], camera['height']):
+                        # Name the offender: a mixed-resolution set or a rotated image is otherwise invisible.
+                        raise ValueError('Image %s is %s %dx%d but camera %s is %dx%d' % (
+                            name, im.format, im.size[0], im.size[1], p.get('camera', ''), camera['width'], camera['height']))
                     im.verify()
         if seen != set(self.images):
             raise ValueError('Manifest contains images without camera poses')
