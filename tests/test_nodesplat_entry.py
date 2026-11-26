@@ -16,7 +16,7 @@ if [[ "$1" == "pull" ]]; then
   printf 'fake-image' > "$1"
 elif [[ "$1" == "exec" ]]; then
   env | grep '^APPTAINERENV_' | sed 's/=.*//' | sort >> "$ENV_LOG"
-  env | grep -E '^APPTAINERENV_NODESPLAT_(IN_CONTAINER|IMAGE_REF|IMAGE_SHA256)=' | sort >> "$ENV_LOG"
+  env | grep -E '^APPTAINERENV_NODESPLAT_(IN_CONTAINER|IMAGE_REF|IMAGE_SHA256|PUBLIC_URL)=' | sort >> "$ENV_LOG"
 fi
 exit 0
 '''
@@ -54,10 +54,61 @@ class EntryScriptTests(unittest.TestCase):
                # Must never reach the container:
                'TAPIS_ACCESS_TOKEN': 'eyJsecret.token.value', 'AWS_SECRET_ACCESS_KEY': 'hunter2'}
         env.update(extra)
+        env = {k: v for k, v in env.items() if v is not None}   # None removes a default
         return subprocess.run(['bash', str(ROOT / 'nodesplat_entry.sh')], env=env, capture_output=True, text=True)
 
     def calls_text(self):
         return self.calls.read_text() if self.calls.exists() else ''
+
+    def console_text(self):
+        return (self.outputs / '11111111-1111-4111-8111-111111111111' / 'console.txt').read_text()
+
+    def tap_env(self, ssh_body='echo "ssh $*" >> "$CALL_LOG"\nsleep 2\n'):
+        """A SLURM job on a TACC node: tap_functions hands out a login-node port, ssh builds the tunnel."""
+        self.write_tool('ssh', '#!/bin/bash\n' + ssh_body)
+        tap = self.tmp / 'tap_functions'
+        tap.write_text('tap_get_port() { echo 60123; }\n')
+        return {'SLURM_JOB_ID': '3549051', 'NODESPLAT_TAP_FUNCTIONS': str(tap), 'NODESPLAT_PUBLIC_URL': None,
+                'NODESPLAT_TUNNEL_SETTLE_SECONDS': '0'}
+
+    def test_slurm_job_publishes_the_worker_through_a_tap_reverse_tunnel(self):
+        result = self.run_entry(**self.tap_env())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # Both tunnels start in the background, so their log order is not fixed.
+        tunnels = sorted(l for l in self.calls_text().splitlines() if l.startswith('ssh '))
+        self.assertEqual(len(tunnels), 2)
+        for line, login in zip(tunnels, ('login1', 'login2')):
+            self.assertIn('-N -R 60123:', line)
+            self.assertTrue(line.endswith(':3101 ' + login), line)
+            self.assertIn('ExitOnForwardFailure=yes', line)
+        self.assertIn('APPTAINERENV_NODESPLAT_PUBLIC_URL=http://ls6.tacc.utexas.edu:60123', self.envlog.read_text())
+        console = self.console_text()
+        self.assertIn('Tapis job 44444444-4444-4444-8444-444444444444 starting on', console)
+        self.assertIn('worker published at http://ls6.tacc.utexas.edu:60123 through a TAP reverse tunnel', console)
+
+    def test_a_failed_tunnel_stops_the_job_and_says_so_in_the_console(self):
+        # The liveness check runs after the settle delay; give the failing fake ssh time to exit.
+        env = self.tap_env(ssh_body='exit 255\n')
+        env['NODESPLAT_TUNNEL_SETTLE_SECONDS'] = '1'
+        result = self.run_entry(**env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('reverse tunnel to the login nodes failed', result.stderr)
+        self.assertIn('ERROR: reverse tunnel to the login nodes failed', self.console_text())
+        self.assertNotIn('exec', self.calls_text())
+
+    def test_an_explicit_public_url_skips_the_tunnel(self):
+        env = self.tap_env()
+        env['NODESPLAT_PUBLIC_URL'] = 'http://node.example:3101/'
+        self.assertEqual(self.run_entry(**env).returncode, 0)
+        self.assertNotIn('ssh ', self.calls_text())
+        self.assertIn('APPTAINERENV_NODESPLAT_PUBLIC_URL=http://node.example:3101/', self.envlog.read_text())
+
+    def test_outside_slurm_the_node_address_is_advertised_directly(self):
+        result = self.run_entry(NODESPLAT_PUBLIC_URL=None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('ssh ', self.calls_text())
+        self.assertRegex(self.envlog.read_text(), r'APPTAINERENV_NODESPLAT_PUBLIC_URL=http://[^:\s]+:3101\n')
+        self.assertIn('no TAP tunnel', self.console_text())
 
     def test_container_mode_pulls_once_then_runs_the_worker_in_the_image(self):
         result = self.run_entry()
@@ -84,7 +135,7 @@ class EntryScriptTests(unittest.TestCase):
         # Apptainer's cache and temp space sit beside the SIF (scratch), never in $HOME
         pull = [l for l in self.envlog.read_text().splitlines() if l.startswith('PULLENV')][0]
         self.assertIn(f"cache={self.tmp}/sifs/.apptainer-cache", pull)
-        self.assertIn(f"tmp={self.tmp}/sifs/.apptainer-tmp", pull)
+        self.assertIn(f"tmp=/tmp/nodesplat-apptainer-", pull)
         self.assertNotIn(str(self.tmp / '.apptainer'), pull)
 
     def test_a_failed_pull_is_reported_in_the_console_too(self):

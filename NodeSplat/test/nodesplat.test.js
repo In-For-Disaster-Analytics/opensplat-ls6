@@ -354,6 +354,21 @@ test('coordinator retries registration after a failure or non-2xx response', asy
     assert.equal(c.stopped, false);
 });
 
+test('coordinator reports each registration outcome once, in the run console and without the token', async () => {
+    const f = fixture(SUCCESS);
+    const task = new Task(f.config);
+    const r = recorder(n => n <= 2 ? {ok: false, status: 403, json: async () => ({error: {code: 'invalid_registration'}})}
+        : n === 3 ? new Error('down') : {ok: true});
+    const c = coordinator(f.config, task, {fetch: r.fetch});
+    for (let i = 0; i < 5; i++) await c.tick();
+    const lines = fs.readFileSync(path.join(f.dirs.output, RUN, 'console.txt'), 'utf8').split('\n').filter(l => /registration with ClusterODX/.test(l));
+    assert.deepEqual(lines.map(l => l.replace(/^\[nodesplat\] registration with ClusterODX /, '')), [
+        'failed: HTTP 403 invalid_registration; retrying every 30s',
+        'failed: unreachable; retrying every 30s',
+        'succeeded (c301-001.ls6.example:8080)']);
+    assert.equal(lines.some(l => l.includes(API)), false);
+});
+
 test('coordinator keeps registering through completion and stops once ClusterODX removes the task', async () => {
     const f = fixture(SUCCESS);
     const task = new Task(f.config);
