@@ -73,7 +73,8 @@ done
 sleep 3
 for pid in "${TUNNEL_PIDS[@]}"; do kill -0 "$pid" 2>/dev/null || fail "tunnel process exited (see $WORK/tunnel.log)"; done
 echo "TUNNEL_PORT=$LOGIN_PORT"
-say "from this node through the login nodes: $(curl -s -o /dev/null -w '%{http_code}' "http://ls6.tacc.utexas.edu:$LOGIN_PORT/" || echo no-answer)"
+# Compute nodes may not reach the login nodes' public ports; this is informational, the real check is remote.
+say "from this node through the login nodes: $(curl -s -o /dev/null --max-time 10 -w '%{http_code}' "http://ls6.tacc.utexas.edu:$LOGIN_PORT/" || echo no-answer)"
 say "now check from the ClusterODX host:  curl -s -o /dev/null -w '%{http_code}\\n' http://ls6.tacc.utexas.edu:$LOGIN_PORT/"
 
 # ---- 3. launcher, as the worker runs it ----------------------------------------------------------
