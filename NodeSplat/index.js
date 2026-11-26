@@ -83,7 +83,24 @@ function coordinator(config, task, dependencies = {}) {
     async function register() {
         const response = await request(config.callbackUrl + '/webhook/register-node', {method: 'POST', redirect: 'error',
             headers: {'Content-Type': 'application/json'}, body: JSON.stringify(registration), signal: AbortSignal.timeout(10000)});
-        if (!response.ok) throw new Error('ClusterODX registration unavailable');
+        if (!response.ok) {
+            // ClusterODX answers with a fixed error code (e.g. invalid_registration, job_not_bound); keep only that.
+            let code = '';
+            try { const data = typeof response.json === 'function' ? await response.json() : null; code = data?.error?.code; } catch (_) { /* no JSON body */ }
+            const error = new Error(`HTTP ${response.status}${/^[a-z_]{1,40}$/.test(code || '') ? ' ' + code : ''}`);
+            error.registration = true;
+            throw error;
+        }
+    }
+    // Registration outcomes are the first thing to look at when a run sits in "Waiting for GPU worker":
+    // report each change once, to stdout (tapisjob.out) and the run console (sanitized by Task.append).
+    let lastOutcome = null;
+    function outcome(message) {
+        if (message === lastOutcome) return;
+        lastOutcome = message;
+        const line = `[nodesplat] registration with ClusterODX ${message}`;
+        console.log(line);
+        try { task.append(line); } catch (_) { /* console is best effort */ }
     }
     async function tick() {
         if (busy || stopped) return {stopped};
@@ -92,7 +109,8 @@ function coordinator(config, task, dependencies = {}) {
             if (Date.now() >= config.leaseDeadline) { task.cancel(); stopped = true; return {stopped}; }
             // Sent on every tick: a ClusterODX restart drops its in-memory route, so the next
             // registration re-establishes it. Failures are retried on the next tick.
-            try { await register(); } catch (_) { /* retry next tick */ }
+            try { await register(); outcome(`succeeded (${config.advertisedHost}:${config.advertisedPort})`); }
+            catch (error) { outcome(`failed: ${error.registration ? error.message : error.name === 'TimeoutError' ? 'timed out' : 'unreachable'}; retrying every ${config.heartbeatMs / 1000}s`); }
             const info = task.info();
             if (task.record?.removed) stopped = true;
             else if (info && terminal.includes(info.status.code)) {
@@ -131,5 +149,10 @@ async function main() {
         clearInterval(timer); server.close(); server.closeIdleConnections();
     });
 }
-if (require.main === module) main().catch(() => { console.error('NodeSplat failed to start; check required operator configuration and storage.'); process.exitCode = 1; });
+if (require.main === module) main().catch(error => {
+    // Configuration errors are fixed strings from config.js; anything else is bounded and stripped of long secrets.
+    const reason = String(error && error.message || error).replace(/[A-Za-z0-9_-]{40,}/g, '[redacted]').slice(0, 300);
+    console.error(`NodeSplat failed to start: ${reason}`);
+    process.exitCode = 1;
+});
 module.exports = {createServer, coordinator, authorized};

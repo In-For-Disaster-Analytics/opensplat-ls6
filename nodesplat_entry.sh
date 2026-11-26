@@ -18,8 +18,6 @@ fail() { echo "[nodesplat] ERROR: $*" >&2; exit 1; }
 export NODESPLAT_TAPIS_JOB_ID="$_tapisJobUUID"
 export NODESPLAT_WORK_ROOT="${NODESPLAT_WORK_ROOT:-$_tapisJobWorkingDir/nodesplat-work}"
 mkdir -p "$NODESPLAT_WORK_ROOT"
-# The address ClusterODX can reach; override when the compute node name is not routable.
-export NODESPLAT_PUBLIC_URL="${NODESPLAT_PUBLIC_URL:-http://$(hostname -f):$NODESPLAT_PORT}"
 
 # Progress lines also go to the run's console file, which WebODM shows, so a long first image pull is
 # visible before the worker (the usual source of console output) is running. Best effort only.
@@ -29,6 +27,42 @@ if [[ "${NODESPLAT_RUN_ID:-}" =~ ^[0-9a-f-]{36}$ && -n "${NODESPLAT_OUTPUT_ROOT:
   mkdir -p "$(dirname "$CONSOLE")" 2>/dev/null || CONSOLE=""
 fi
 say() { echo "[nodesplat] $*"; [[ -z "$CONSOLE" ]] || echo "[nodesplat] $*" >> "$CONSOLE" 2>/dev/null || true; }
+say "Tapis job $_tapisJobUUID starting on $(hostname) (SLURM job ${SLURM_JOB_ID:-none})"
+
+# ---- the address ClusterODX connects back to ------------------------------------------------
+# LS6 compute nodes are not routable from the ClusterODX host. Like NodeODX, publish the worker's
+# port through TACC's TAP reverse tunnel: tap_get_port reserves a port on the login nodes and
+# ssh -R forwards it to this node. The tunnels live in the job's process group, so SLURM ends
+# them with the job. An explicit NODESPLAT_PUBLIC_URL (operator override) skips all of this.
+TAP_FUNCTIONS=${NODESPLAT_TAP_FUNCTIONS:-/share/doc/slurm/tap_functions}
+EXTERNAL_HOST=${NODESPLAT_EXTERNAL_HOST:-ls6.tacc.utexas.edu}
+if [[ -z "${NODESPLAT_PUBLIC_URL:-}" ]]; then
+  if [[ -n "${SLURM_JOB_ID:-}" && -r "$TAP_FUNCTIONS" ]]; then
+    # TACC's helper scripts are not nounset-safe.
+    set +u; # shellcheck disable=SC1090
+    source "$TAP_FUNCTIONS"; set -u
+    LOGIN_PORT=$(tap_get_port)
+    [[ "$LOGIN_PORT" =~ ^[0-9]{1,5}$ ]] || { say "ERROR: tap_get_port did not return a port"; fail "tap_get_port did not return a port"; }
+    TUNNEL_LOG="$NODESPLAT_WORK_ROOT/tunnel.log"
+    TUNNEL_PIDS=()
+    for login_node in login1 login2; do
+      ssh -o StrictHostKeyChecking=no -o ExitOnForwardFailure=yes \
+          -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+          -q -g -N -R "${LOGIN_PORT}:$(hostname):${NODESPLAT_PORT}" "$login_node" >>"$TUNNEL_LOG" 2>&1 &
+      TUNNEL_PIDS+=("$!")
+    done
+    sleep "${NODESPLAT_TUNNEL_SETTLE_SECONDS:-3}"
+    for pid in "${TUNNEL_PIDS[@]}"; do
+      kill -0 "$pid" 2>/dev/null || { say "ERROR: reverse tunnel to the login nodes failed (see tunnel.log)"; fail "reverse tunnel to the login nodes failed"; }
+    done
+    NODESPLAT_PUBLIC_URL="http://${EXTERNAL_HOST}:${LOGIN_PORT}"
+    say "worker published at $NODESPLAT_PUBLIC_URL through a TAP reverse tunnel to port $NODESPLAT_PORT"
+  else
+    NODESPLAT_PUBLIC_URL="http://$(hostname -f):$NODESPLAT_PORT"
+    say "no TAP tunnel (not a SLURM job or $TAP_FUNCTIONS missing); advertising $NODESPLAT_PUBLIC_URL directly"
+  fi
+fi
+export NODESPLAT_PUBLIC_URL
 
 MODE=${NODESPLAT_RUN_MODE:-container}
 case "$MODE" in container|host) ;; *) fail "NODESPLAT_RUN_MODE must be container or host" ;; esac
@@ -55,9 +89,15 @@ IMAGE=${NODESPLAT_IMAGE:-docker://ghcr.io/in-for-disaster-analytics/opensplat-ls
 CACHE=${NODESPLAT_SIF_CACHE_DIR:-${SCRATCH:-$_tapisJobWorkingDir}/nodesplat/sifs}
 mkdir -p "$CACHE"
 # Apptainer's own download cache and temp space default to $HOME, whose quota is small on LS6 and cannot hold a
-# multi-GB image. Keep both next to the SIF, on the same (scratch) filesystem.
+# multi-GB image. Converting the image unpacks thousands of small files, which took over an hour on scratch
+# (Lustre) but about 5 minutes on node-local /tmp, so the temp space goes to the node and only the finished
+# SIF lands on scratch. Set APPTAINER_TMPDIR to override.
 export APPTAINER_CACHEDIR="${APPTAINER_CACHEDIR:-$CACHE/.apptainer-cache}"
-export APPTAINER_TMPDIR="${APPTAINER_TMPDIR:-$CACHE/.apptainer-tmp}"
+LOCAL_TMP=
+if [[ -z "${APPTAINER_TMPDIR:-}" ]]; then
+  LOCAL_TMP="${TMPDIR:-/tmp}/nodesplat-apptainer-${USER:-u}-$_tapisJobUUID"
+  export APPTAINER_TMPDIR="$LOCAL_TMP"
+fi
 mkdir -p "$APPTAINER_CACHEDIR" "$APPTAINER_TMPDIR"
 SIF="$CACHE/nodesplat-$(printf '%s' "$IMAGE" | sha256sum | cut -c1-16).sif"
 # A digest-pinned reference never changes, so a cached copy is always right. A moving tag is re-pulled
@@ -65,10 +105,13 @@ SIF="$CACHE/nodesplat-$(printf '%s' "$IMAGE" | sha256sum | cut -c1-16).sif"
 if [[ ! -s "$SIF" || ( "$IMAGE" != *@sha256:* && "${NODESPLAT_REFRESH_SIF:-0}" == "1" ) ]]; then
   PULL_TMP="$CACHE/.$(basename "$SIF").$_tapisJobUUID.tmp"
   say "pulling the runtime image $IMAGE (first run on this cache; this can take several minutes)"
-  apptainer pull --force "$PULL_TMP" "$IMAGE" || { rm -f -- "$PULL_TMP"; say "ERROR: failed to pull $IMAGE"; fail "failed to pull $IMAGE"; }
+  # Apptainer prints a line per blob and layer; keep only the lines that explain a failure or mark progress.
+  pull_rc=0
+  apptainer pull --force "$PULL_TMP" "$IMAGE" 2>&1 | { grep -E "^(FATAL|ERROR)|Creating SIF" || true; } | while IFS= read -r line; do say "$line"; done || pull_rc=${PIPESTATUS[0]}
+  [[ $pull_rc -eq 0 ]] || { rm -f -- "$PULL_TMP"; [[ -z "$LOCAL_TMP" ]] || rm -rf -- "$LOCAL_TMP" 2>/dev/null; say "ERROR: failed to pull $IMAGE"; fail "failed to pull $IMAGE"; }
   [[ -s "$PULL_TMP" ]] || { say "ERROR: the pull produced an empty image"; fail "pull produced an empty image"; }
   mv -f -- "$PULL_TMP" "$SIF"
-  rm -rf -- "$APPTAINER_TMPDIR"/* 2>/dev/null || true
+  [[ -z "$LOCAL_TMP" ]] || rm -rf -- "$LOCAL_TMP" 2>/dev/null || true
   say "runtime image ready"
 fi
 IMAGE_SHA256=$(sha256sum -- "$SIF" | awk '{print $1}')
