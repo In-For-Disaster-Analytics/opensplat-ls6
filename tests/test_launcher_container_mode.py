@@ -70,6 +70,33 @@ class ContainerModeTests(unittest.TestCase):
         self.assertNotIn('TRAIN', log)
         self.assertNotIn('required command not found: apptainer', result.stderr)
 
+    PREPARED_OK = (
+        # Stands in for prepare_webodm.py: a minimal COLMAP layout that validate_colmap.py accepts, report on stdout.
+        'out=""; prev=""; for a in "$@"; do [ "$prev" = "--output" ] && out="$a"; prev="$a"; done\n'
+        'mkdir -p "$out/sparse/0" "$out/images"\n'
+        'for f in cameras images points3D; do printf "\\001\\000\\000\\000\\000\\000\\000\\000data" > "$out/sparse/0/$f.bin"; done\n'
+        'echo image > "$out/images/a.jpg"; echo "{}"\n')
+
+    def test_training_levers_reach_opensplat_and_are_validated(self):
+        self.tool('apptainer', 'exit 99\n')
+        self.tool('python', self.PREPARED_OK)
+        self.tool('opensplat', 'echo "TRAIN $*" >> "$CALL_LOG"; exit 0\n')
+        common = dict(OPENSPLAT_IN_CONTAINER='1', OPENSPLAT_BINARY=str(self.tools / 'opensplat'),
+                      NODESPLAT_IMAGE_REF='docker://ghcr.io/org/img:nodesplat', NODESPLAT_IMAGE_SHA256=hashlib.sha256(b'image').hexdigest())
+        result = self.run_launcher(OPENSPLAT_SH_DEGREE='2', OPENSPLAT_MAX_GAUSSIANS='300000', OPENSPLAT_DENSIFY_UNTIL='4000', OPENSPLAT_VALIDATE='1', **common)
+        self.assertIn('iterations=10 sh_degree=2 max_gaussians=300000 densify_until=4000 validate=1', result.stdout)
+        self.assertRegex(self.log(), r'TRAIN \S+ --output \S+ --num-iters 10 --sh-degree 2 --max-gaussians 300000 --densify-until 4000 --val\n')
+        # Defaults: OpenSplat's own values, and no --densify-until/--val when they are 0.
+        self.calls.unlink()
+        self.run_launcher(_tapisJobWorkingDir=str(self.tmp / 'job-defaults'), **common)
+        self.assertRegex(self.log(), r'TRAIN \S+ --output \S+ --num-iters 10 --sh-degree 3 --max-gaussians 5000000\n')
+        for n, bad in enumerate((dict(OPENSPLAT_SH_DEGREE='4'), dict(OPENSPLAT_MAX_GAUSSIANS='50000'), dict(OPENSPLAT_MAX_GAUSSIANS='20000001'),
+                                 dict(OPENSPLAT_DENSIFY_UNTIL='50'), dict(OPENSPLAT_VALIDATE='yes'))):
+            self.calls.unlink(missing_ok=True)
+            result = self.run_launcher(_tapisJobWorkingDir=str(self.tmp / f'job-bad{n}'), **common, **bad)
+            self.assertNotEqual(result.returncode, 0, bad)
+            self.assertNotIn('TRAIN', self.log(), bad)
+
     def test_batch_mode_is_unchanged_and_still_requires_apptainer(self):
         # Without the container switch the launcher keeps its original host-side behaviour
         isolated = self.tmp / 'isolated'

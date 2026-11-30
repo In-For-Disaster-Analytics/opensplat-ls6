@@ -28,6 +28,9 @@ def load_input(project, max_images=20000, max_bytes=1099511627776):
     size = data.get('image_size')
     if type(size) is not int or not 0 <= size <= 32768:
         raise ValueError('invalid image_size')
+    seed_points = data.get('seed_points', 125000)   # optional: older WebODM manifests omit it
+    if type(seed_points) is not int or not 10000 <= seed_points <= 2000000:
+        raise ValueError('invalid seed_points')
     images = data.get('images')
     if not isinstance(images, list) or not 1 <= len(images) <= max_images:
         raise ValueError('invalid image count')

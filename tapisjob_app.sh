@@ -49,6 +49,11 @@ NUM_ITERATIONS=${2:-${OPENSPLAT_NUM_ITERATIONS:-2000}}
 OUTPUT_FORMAT=${OPENSPLAT_OUTPUT_FORMAT:-ply}
 PROFILE=${OPENSPLAT_PROFILE:-cuda}
 CENTER=${OPENSPLAT_CENTER:-0}
+# Training levers (integers only; WebODM, ClusterODX and NodeSplat validate the same ranges).
+SH_DEGREE=${OPENSPLAT_SH_DEGREE:-3}
+MAX_GAUSSIANS=${OPENSPLAT_MAX_GAUSSIANS:-5000000}
+DENSIFY_UNTIL=${OPENSPLAT_DENSIFY_UNTIL:-0}          # 0 = OpenSplat default (min(15000, half of num-iters))
+VALIDATE=${OPENSPLAT_VALIDATE:-0}                    # 1 = withhold one random shot and report its loss
 # NodeSplat's all-in-one image already provides Python, PDAL and OpenSplat. Inside it, run them directly
 # instead of starting nested Apptainer containers from the host (Apptainer cannot run inside Apptainer).
 IN_CONTAINER=${OPENSPLAT_IN_CONTAINER:-0}
@@ -72,6 +77,13 @@ case "$PROFILE" in
 esac
 [[ "$NUM_ITERATIONS" =~ ^[1-9][0-9]{0,5}$ ]] || fail "num_iterations must be an integer from 1 to 999999"
 [[ "$CENTER" == "0" || "$CENTER" == "1" ]] || fail "center must be 0 or 1"
+[[ "$SH_DEGREE" =~ ^[123]$ ]] || fail "sh_degree must be 1, 2 or 3"
+[[ "$MAX_GAUSSIANS" =~ ^(0|[1-9][0-9]{5,7})$ && "$MAX_GAUSSIANS" -le 20000000 ]] || fail "max_gaussians must be 0 or 100000 to 20000000"
+[[ "$DENSIFY_UNTIL" =~ ^(0|[1-9][0-9]{2,4})$ && "$DENSIFY_UNTIL" -le 30000 ]] || fail "densify_until must be 0 or 100 to 30000"
+[[ "$VALIDATE" == "0" || "$VALIDATE" == "1" ]] || fail "validate must be 0 or 1"
+TRAIN_FLAGS=(--sh-degree "$SH_DEGREE" --max-gaussians "$MAX_GAUSSIANS")
+if [[ "$DENSIFY_UNTIL" != "0" ]]; then TRAIN_FLAGS+=(--densify-until "$DENSIFY_UNTIL"); fi
+if [[ "$VALIDATE" == "1" ]]; then TRAIN_FLAGS+=(--val); fi
 
 require_command realpath
 require_command python3
@@ -203,7 +215,7 @@ VERSION_FILE="$RUN_DIR/opensplat-version.txt"
 
 OPENSPLAT_BIN=${OPENSPLAT_BINARY:-/opt/opensplat/bin/opensplat}
 if [[ "$IN_CONTAINER" == "1" ]]; then
-  OPEN_SPLAT_CMD=("$OPENSPLAT_BIN" "$TRAIN_PROJECT" --output "$OUTPUT_TMP" --num-iters "$NUM_ITERATIONS")
+  OPEN_SPLAT_CMD=("$OPENSPLAT_BIN" "$TRAIN_PROJECT" --output "$OUTPUT_TMP" --num-iters "$NUM_ITERATIONS" "${TRAIN_FLAGS[@]}")
   VERSION_CMD=("$OPENSPLAT_BIN" --version)
 else
 APPTAINER_ARGS=(exec --cleanenv --containall --no-home)
@@ -216,7 +228,7 @@ APPTAINER_ARGS+=(
 
 OPEN_SPLAT_CMD=(
   apptainer "${APPTAINER_ARGS[@]}" "$SIF_PATH" "$OPENSPLAT_BIN"
-  "/training" --output "$OUTPUT_TMP" --num-iters "$NUM_ITERATIONS"
+  "/training" --output "$OUTPUT_TMP" --num-iters "$NUM_ITERATIONS" "${TRAIN_FLAGS[@]}"
 )
 VERSION_CMD=(apptainer "${APPTAINER_ARGS[@]}" "$SIF_PATH" "$OPENSPLAT_BIN" --version)
 fi
@@ -228,7 +240,7 @@ if [[ "$CENTER" == "1" ]]; then OPEN_SPLAT_CMD+=(--center); fi
   "${VERSION_CMD[@]}"
 } > "$VERSION_FILE" 2>&1 || fail "OpenSplat version probe failed; see $VERSION_FILE"
 
-log "starting profile=$PROFILE format=$OUTPUT_FORMAT iterations=$NUM_ITERATIONS"
+log "starting profile=$PROFILE format=$OUTPUT_FORMAT iterations=$NUM_ITERATIONS sh_degree=$SH_DEGREE max_gaussians=$MAX_GAUSSIANS densify_until=$DENSIFY_UNTIL validate=$VALIDATE"
 set +e
 if [[ "${OPENSPLAT_STREAM_LOG:-0}" == "1" ]]; then
   # NodeSplat consumes stdout for its authenticated, bounded console. Retain
@@ -266,6 +278,7 @@ export OPENSPLAT_QUEUE=${SLURM_JOB_PARTITION:-${_tapisExecSystemLogicalQueue:-}}
 export OPENSPLAT_ALLOCATION=${SLURM_JOB_ACCOUNT:-${_tapisJobOwner:-}}
 export OPENSPLAT_SLURM_JOB_ID=${SLURM_JOB_ID:-}
 export OPENSPLAT_SLURM_NODELIST=${SLURM_NODELIST:-}
+export OPENSPLAT_TRAINING_JSON="{\"sh_degree\": $SH_DEGREE, \"max_gaussians\": $MAX_GAUSSIANS, \"densify_until\": $DENSIFY_UNTIL, \"validate\": $VALIDATE}"
 python3 - "$MANIFEST_TMP" "$OUTPUT_FINAL" "$RUN_DIR/artifact.json" "$PREFLIGHT_JSON" "$VERSION_FILE" "$PROFILE" "$OUTPUT_FORMAT" "$NUM_ITERATIONS" "$CENTER" "$JOB_ID" <<'PY'
 import hashlib
 import json
@@ -294,6 +307,7 @@ manifest = {
     "profile": profile,
     "output_format": output_format,
     "num_iterations": int(iterations),
+    "training": json.loads(os.environ["OPENSPLAT_TRAINING_JSON"]),
     "center": center == "1",
     "input_project": os.environ["OPENSPLAT_INPUT_CANONICAL"],
     "staged_project": os.environ["OPENSPLAT_INPUT_STAGED"],

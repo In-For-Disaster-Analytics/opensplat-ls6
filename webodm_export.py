@@ -264,7 +264,7 @@ def resize_image(src, dst, camera):
         im.close()
 
 
-def prepare_export(task, output_dir, image_size=0, progress_callback=None):
+def prepare_export(task, output_dir, image_size=0, progress_callback=None, seed_points=125000):
     last_progress = 0
     last_status = None
 
@@ -314,7 +314,7 @@ def prepare_export(task, output_dir, image_size=0, progress_callback=None):
     try:
         if os.path.isfile(laz_file):
             sample = 0
-            target_points = 125000
+            target_points = seed_points
             try:
                 p = subprocess.run([pdal_bin, 'info', '--summary', laz_file],
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)

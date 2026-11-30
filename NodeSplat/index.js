@@ -33,7 +33,12 @@ function createServer(config, task = new Task(config)) {
             });
             if (request.method === 'GET' && url.pathname === '/options') return json(response, 200, [
                 {name: 'num_iterations', type: 'int', value: 7000, min: 1, max: 30000},   // OpenSplat's own default is 30000
-                {name: 'image_size', type: 'int', value: 1920, min: 0, max: 4096}
+                {name: 'image_size', type: 'int', value: 1920, min: 0, max: 4096},
+                {name: 'sh_degree', type: 'int', value: 3, min: 1, max: 3},
+                {name: 'max_gaussians', type: 'int', value: 5000000, min: 0, max: 20000000},
+                {name: 'densify_until', type: 'int', value: 0, min: 0, max: 30000},
+                {name: 'seed_points', type: 'int', value: 125000, min: 10000, max: 2000000},
+                {name: 'validate', type: 'int', value: 0, min: 0, max: 1}
             ]);
             if (request.method === 'POST' && url.pathname === '/task/new') return json(response, 200, await task.create(await body(request)));
             if (request.method === 'POST' && ['/task/cancel', '/task/remove'].includes(url.pathname)) {
