@@ -96,7 +96,7 @@ test('rejects invalid identity, settings and unknown fields', async () => {
     const s = await serve(f);
     try {
         for (const patch of [{run_id: '99999999-9999-4999-8999-999999999999'}, {'set-uuid': JOB},
-            {settings: {num_iterations: 0, image_size: 1920}}, {settings: {num_iterations: 1001, image_size: 1920}},
+            {settings: {num_iterations: 0, image_size: 1920}}, {settings: {num_iterations: 30001, image_size: 1920}},
             {settings: {num_iterations: 10, image_size: 5}}, {settings: {num_iterations: 10, image_size: 4097}},
             {settings: {num_iterations: 10, image_size: 1920, extra: 1}}, {manifest_sha256: 'zz'},
             {callback_url: 'http://evil.example'}, {command: 'rm -rf /'}]) {

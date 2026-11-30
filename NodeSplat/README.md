@@ -13,7 +13,7 @@ separate, approved steps (see the NodeSplat design spec in the odm-suite `docs/d
 | Route | Notes |
 |---|---|
 | `GET /info` | `engine: nodesplat`, `capabilities: [opensplat-webodm-v1]`, concurrency 1, run/task/job/profile identity |
-| `GET /options` | `num_iterations` (1–1000, default 100), `image_size` (0 or 16–4096, default 1920) |
+| `GET /options` | `num_iterations` (1–30000, default 7000), `image_size` (0 or 16–4096, default 1920) |
 | `POST /task/new` | JSON `{run_id, source_task_id, manifest_sha256, settings, "set-uuid"}`; identity must match the allocation. Replays of identical input are idempotent, different input is 409 |
 | `GET /task/:uuid/info` | NodeODX numeric status (10/20/30/40/50) plus `phase`, `progress`, `error`, `result_ready` |
 | `GET /task/:uuid/output?line=N` | JSON array of console lines, max 500 lines / 256 KiB per page |

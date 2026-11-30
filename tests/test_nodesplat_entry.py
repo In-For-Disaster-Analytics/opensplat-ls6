@@ -63,11 +63,12 @@ class EntryScriptTests(unittest.TestCase):
     def console_text(self):
         return (self.outputs / '11111111-1111-4111-8111-111111111111' / 'console.txt').read_text()
 
-    def tap_env(self, ssh_body='echo "ssh $*" >> "$CALL_LOG"\nsleep 2\n'):
+    def tap_env(self, ssh_body='echo "ssh $*" >> "$CALL_LOG"\nsleep 2\n',
+                tap_body='tap_get_port() { echo 60123; }\n'):
         """A SLURM job on a TACC node: tap_functions hands out a login-node port, ssh builds the tunnel."""
         self.write_tool('ssh', '#!/bin/bash\n' + ssh_body)
         tap = self.tmp / 'tap_functions'
-        tap.write_text('tap_get_port() { echo 60123; }\n')
+        tap.write_text(tap_body)
         return {'SLURM_JOB_ID': '3549051', 'NODESPLAT_TAP_FUNCTIONS': str(tap), 'NODESPLAT_PUBLIC_URL': None,
                 'NODESPLAT_TUNNEL_SETTLE_SECONDS': '0'}
 
@@ -86,15 +87,44 @@ class EntryScriptTests(unittest.TestCase):
         self.assertIn('Tapis job 44444444-4444-4444-8444-444444444444 starting on', console)
         self.assertIn('worker published at http://ls6.tacc.utexas.edu:60123 through a TAP reverse tunnel', console)
 
-    def test_a_failed_tunnel_stops_the_job_and_says_so_in_the_console(self):
+    def test_a_failed_tunnel_is_retried_on_fresh_ports_then_stops_the_job_with_the_ssh_error(self):
         # The liveness check runs after the settle delay; give the failing fake ssh time to exit.
-        env = self.tap_env(ssh_body='exit 255\n')
+        env = self.tap_env(ssh_body='echo "Error: remote port forwarding failed for listen port $4" >&2\nexit 255\n')
         env['NODESPLAT_TUNNEL_SETTLE_SECONDS'] = '1'
         result = self.run_entry(**env)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('reverse tunnel to the login nodes failed', result.stderr)
-        self.assertIn('ERROR: reverse tunnel to the login nodes failed', self.console_text())
+        console = self.console_text()
+        for attempt in (1, 2, 3):
+            self.assertIn('reverse tunnel on login-node port 60123 failed (attempt %d of 3): Error: remote port '
+                          'forwarding failed for listen port' % attempt, console)
+        self.assertIn('ERROR: reverse tunnel to the login nodes failed after 3 attempts (see tunnel.log)', console)
+        tunnel_log = (self.job / 'nodesplat-work' / 'tunnel.log').read_text()
+        self.assertIn('--- attempt 3 of 3: login-node port 60123', tunnel_log)
+        self.assertEqual(tunnel_log.count('remote port forwarding failed'), 6)   # two login nodes x three attempts
         self.assertNotIn('exec', self.calls_text())
+
+    def test_a_port_already_bound_on_a_login_node_is_released_and_the_next_port_is_used(self):
+        # tap_get_port hands out 60123 then 60124; ssh refuses the first (bound on a login node) and keeps the second.
+        tap = ('tap_get_port() { n=$(cat "$CALL_LOG.ports" 2>/dev/null || echo 0); echo $((n + 1)) > "$CALL_LOG.ports"; '
+               'echo $((60123 + n)); }\n'
+               'tap_release_port() { echo "release $1" >> "$CALL_LOG"; }\n')
+        ssh = ('echo "ssh $*" >> "$CALL_LOG"\n'
+               'case "$*" in *" 60123:"*) echo "Error: remote port forwarding failed for listen port 60123" >&2; exit 255;; esac\n'
+               'sleep 2\n')
+        env = self.tap_env(ssh_body=ssh, tap_body=tap)
+        env['NODESPLAT_TUNNEL_SETTLE_SECONDS'] = '1'
+        result = self.run_entry(**env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.calls_text()
+        self.assertIn('release 60123', calls)
+        self.assertNotIn('release 60124', calls)
+        self.assertEqual(sum(1 for l in calls.splitlines() if l.startswith('ssh ') and ' 60124:' in l), 2)
+        self.assertIn('APPTAINERENV_NODESPLAT_PUBLIC_URL=http://ls6.tacc.utexas.edu:60124', self.envlog.read_text())
+        console = self.console_text()
+        self.assertIn('reverse tunnel on login-node port 60123 failed (attempt 1 of 3): Error: remote port forwarding '
+                      'failed for listen port 60123', console)
+        self.assertIn('worker published at http://ls6.tacc.utexas.edu:60124 through a TAP reverse tunnel', console)
 
     def test_an_explicit_public_url_skips_the_tunnel(self):
         env = self.tap_env()

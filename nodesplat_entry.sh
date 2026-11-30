@@ -41,20 +41,39 @@ if [[ -z "${NODESPLAT_PUBLIC_URL:-}" ]]; then
     # TACC's helper scripts are not nounset-safe.
     set +u; # shellcheck disable=SC1090
     source "$TAP_FUNCTIONS"; set -u
-    LOGIN_PORT=$(tap_get_port)
-    [[ "$LOGIN_PORT" =~ ^[0-9]{1,5}$ ]] || { say "ERROR: tap_get_port did not return a port"; fail "tap_get_port did not return a port"; }
     TUNNEL_LOG="$NODESPLAT_WORK_ROOT/tunnel.log"
-    TUNNEL_PIDS=()
-    for login_node in login1 login2; do
-      ssh -o StrictHostKeyChecking=no -o ExitOnForwardFailure=yes \
-          -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
-          -q -g -N -R "${LOGIN_PORT}:$(hostname):${NODESPLAT_PORT}" "$login_node" >>"$TUNNEL_LOG" 2>&1 &
-      TUNNEL_PIDS+=("$!")
+    # Forward one login-node port from both login nodes to this node. ssh's own diagnostics go to
+    # tunnel.log; with ExitOnForwardFailure a port that is already bound on a login node (the usual
+    # intermittent failure) makes that ssh exit within the settle delay. Returns 1 if either died.
+    open_tunnel() {
+      local port=$1 login_node pid
+      TUNNEL_PIDS=()
+      for login_node in login1 login2; do
+        ssh -o StrictHostKeyChecking=no -o ExitOnForwardFailure=yes \
+            -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
+            -g -N -R "${port}:$(hostname):${NODESPLAT_PORT}" "$login_node" >>"$TUNNEL_LOG" 2>&1 &
+        TUNNEL_PIDS+=("$!")
+      done
+      sleep "${NODESPLAT_TUNNEL_SETTLE_SECONDS:-3}"
+      for pid in "${TUNNEL_PIDS[@]}"; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+          kill "${TUNNEL_PIDS[@]}" 2>/dev/null || true
+          return 1
+        fi
+      done
+    }
+    TUNNEL_ATTEMPTS=${NODESPLAT_TUNNEL_ATTEMPTS:-3}
+    LOGIN_PORT=""
+    for (( attempt = 1; attempt <= TUNNEL_ATTEMPTS; attempt++ )); do
+      port=$(tap_get_port)
+      [[ "$port" =~ ^[0-9]{1,5}$ ]] || { say "ERROR: tap_get_port did not return a port"; fail "tap_get_port did not return a port"; }
+      echo "--- attempt $attempt of $TUNNEL_ATTEMPTS: login-node port $port ($(date -u +%Y-%m-%dT%H:%M:%SZ))" >>"$TUNNEL_LOG"
+      if open_tunnel "$port"; then LOGIN_PORT=$port; break; fi
+      say "reverse tunnel on login-node port $port failed (attempt $attempt of $TUNNEL_ATTEMPTS): $(grep -v '^---' "$TUNNEL_LOG" | tail -n1)"
+      # Hand the port back to TAP so the next request is not the same one.
+      if declare -F tap_release_port >/dev/null; then tap_release_port "$port" >/dev/null 2>&1 || true; fi
     done
-    sleep "${NODESPLAT_TUNNEL_SETTLE_SECONDS:-3}"
-    for pid in "${TUNNEL_PIDS[@]}"; do
-      kill -0 "$pid" 2>/dev/null || { say "ERROR: reverse tunnel to the login nodes failed (see tunnel.log)"; fail "reverse tunnel to the login nodes failed"; }
-    done
+    [[ -n "$LOGIN_PORT" ]] || { say "ERROR: reverse tunnel to the login nodes failed after $TUNNEL_ATTEMPTS attempts (see tunnel.log)"; fail "reverse tunnel to the login nodes failed"; }
     NODESPLAT_PUBLIC_URL="http://${EXTERNAL_HOST}:${LOGIN_PORT}"
     say "worker published at $NODESPLAT_PUBLIC_URL through a TAP reverse tunnel to port $NODESPLAT_PORT"
   else

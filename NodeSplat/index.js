@@ -32,7 +32,7 @@ function createServer(config, task = new Task(config)) {
                 run_id: config.runId, cluster_task_uuid: config.taskId, tapis_job_uuid: config.jobId, profile_id: config.profileId
             });
             if (request.method === 'GET' && url.pathname === '/options') return json(response, 200, [
-                {name: 'num_iterations', type: 'int', value: 100, min: 1, max: 1000},
+                {name: 'num_iterations', type: 'int', value: 7000, min: 1, max: 30000},   // OpenSplat's own default is 30000
                 {name: 'image_size', type: 'int', value: 1920, min: 0, max: 4096}
             ]);
             if (request.method === 'POST' && url.pathname === '/task/new') return json(response, 200, await task.create(await body(request)));
