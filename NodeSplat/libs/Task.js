@@ -10,7 +10,7 @@ const TERMINAL = new Set([STATUS.FAILED, STATUS.COMPLETED, STATUS.CANCELED]);
 function settings(value) {
     if (!value || Object.keys(value).some(key => !['num_iterations', 'image_size'].includes(key))) throw new Error('Invalid training settings');
     const {num_iterations, image_size} = value;
-    if (!Number.isInteger(num_iterations) || num_iterations < 1 || num_iterations > 1000 || !Number.isInteger(image_size) || image_size < 0 || image_size > 4096 || (image_size > 0 && image_size < 16)) throw new Error('Invalid training settings');
+    if (!Number.isInteger(num_iterations) || num_iterations < 1 || num_iterations > 30000 || !Number.isInteger(image_size) || image_size < 0 || image_size > 4096 || (image_size > 0 && image_size < 16)) throw new Error('Invalid training settings');
     return {num_iterations, image_size};
 }
 function requestBody(body, config) {
