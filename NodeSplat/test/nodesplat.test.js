@@ -155,7 +155,9 @@ test('successful run publishes verified artifacts, console and progress', async 
         const lines = await (await s.call(`/task/${TASK}/output?line=0`)).json();
         assert.ok(lines.some(line => /starting profile/.test(line)));
         assert.deepEqual(await (await s.call(`/task/${TASK}/output?line=${lines.length}`)).json(), []);
-        assert.equal(fs.statSync(path.join(f.dirs.output, RUN, 'model.ply')).mode & 0o077, 0);
+        // WebODM reads the two artifacts as another user; the worker's own state stays private.
+        for (const name of ['model.ply', 'manifest.json']) assert.equal(fs.statSync(path.join(f.dirs.output, RUN, name)).mode & 0o777, 0o644, name);
+        assert.equal(fs.statSync(path.join(f.dirs.output, RUN, 'worker-state.json')).mode & 0o077, 0);
     } finally { s.close(); }
 });
 

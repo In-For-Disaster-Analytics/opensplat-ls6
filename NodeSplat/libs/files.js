@@ -34,11 +34,13 @@ function regular(root, relative, maxBytes = Number.MAX_SAFE_INTEGER) {
     if (!stat.isFile() || stat.size === 0 || stat.size > maxBytes) throw new Error('Invalid asset size or type');
     return {path: target, stat};
 }
-function atomic(file, bytes) {
+function atomic(file, bytes, mode = 0o600) {
     if (fs.existsSync(file) && fs.lstatSync(file).isSymbolicLink()) throw new Error('Refusing linked output');
     const temporary = `${file}.${crypto.randomUUID()}.tmp`;
-    const fd = fs.openSync(temporary, 'wx', 0o600);
+    const fd = fs.openSync(temporary, 'wx', mode);
     try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    // The process umask (077) applies at open; the published mode is set explicitly.
+    fs.chmodSync(temporary, mode);
     fs.renameSync(temporary, file);
     const dir = fs.openSync(path.dirname(file), 'r');
     try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
@@ -48,10 +50,10 @@ async function hash(file) {
     for await (const chunk of fs.createReadStream(file, {flags: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW})) digest.update(chunk);
     return digest.digest('hex');
 }
-async function publish(source, destination) {
+async function publish(source, destination, mode = 0o600) {
     const temporary = `${destination}.${crypto.randomUUID()}.tmp`;
     await fs.promises.copyFile(source, temporary, fs.constants.COPYFILE_EXCL);
-    fs.chmodSync(temporary, 0o600);
+    fs.chmodSync(temporary, mode);
     const fd = fs.openSync(temporary, 'r');
     try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     if (fs.existsSync(destination)) throw new Error('Refusing to overwrite result');

@@ -178,8 +178,11 @@ class Task {
             cluster_task_uuid: this.config.taskId, tapis_job_uuid: this.config.jobId, profile_id: this.config.profileId,
             app: {id: this.config.appId, version: this.config.appVersion}, settings: request.settings,
             input_project: input, output: {bytes: ply.stat.size, sha256}};
-        await files.publish(ply.path, path.join(this.outputDir, 'model.ply'));
-        files.atomic(path.join(this.outputDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
+        // Results are read by WebODM, which reaches the shared tree as a different user that is not in the
+        // job's group (its own files there are 0666), so the two published artifacts are world-readable.
+        // Everything else the worker writes (state, console) stays private to the job user.
+        await files.publish(ply.path, path.join(this.outputDir, 'model.ply'), 0o644);
+        files.atomic(path.join(this.outputDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 0o644);
     }
     syncConsole() {
         const fd = fs.openSync(this.consoleFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
