@@ -54,7 +54,9 @@ bytes=$(wc -c < "$out/opensplat-$_tapisJobUUID.ply" | tr -d ' ')
 sha=$( (sha256sum "$out/opensplat-$_tapisJobUUID.ply" 2>/dev/null || shasum -a 256 "$out/opensplat-$_tapisJobUUID.ply") | cut -d' ' -f1)
 cat > "$out/opensplat-$_tapisJobUUID.manifest.json" <<EOF
 {"tapis_job_uuid":"$_tapisJobUUID","app":{"id":"$OPENSPLAT_APP_ID","version":"$OPENSPLAT_APP_VERSION"},
- "preparation":{"task_id":"${SOURCE}"},"num_iterations":100,"output":{"sha256":"$sha","bytes":$bytes}}
+ "preparation":{"task_id":"${SOURCE}"},"num_iterations":100,
+ "training":{"sh_degree":\${OPENSPLAT_SH_DEGREE},"max_gaussians":\${OPENSPLAT_MAX_GAUSSIANS},"densify_until":\${OPENSPLAT_DENSIFY_UNTIL},"validate":\${OPENSPLAT_VALIDATE}},
+ "output":{"sha256":"$sha","bytes":$bytes}}
 EOF
 `;
 

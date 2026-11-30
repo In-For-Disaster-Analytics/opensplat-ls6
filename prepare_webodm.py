@@ -15,6 +15,7 @@ import webodm_export as exporter
 from webodm_input import load_input
 
 EXPORTER_REVISION = '51c8f98b35de920d347631bcb99ed06180a6cafd'
+DEFAULT_SEED_POINTS = 125000
 
 
 def contained(project, value):
@@ -52,6 +53,10 @@ class ManifestTask:
         self.image_size = m.get('image_size', 0)
         if type(self.image_size) is not int or not 0 <= self.image_size <= 65536:
             raise ValueError('Invalid image_size')
+        # Target size of the seed point cloud sampled from the ODM dense cloud; older manifests omit it.
+        self.seed_points = m.get('seed_points', DEFAULT_SEED_POINTS)
+        if type(self.seed_points) is not int or not 10000 <= self.seed_points <= 2000000:
+            raise ValueError('Invalid seed_points')
         self.ASSETS_MAP = {
             'cameras.json': str(contained(self.project, m['cameras_path'])),
             'shots.geojson': str(contained(self.project, m['shots_path'])),
@@ -132,7 +137,7 @@ def prepare(project, output):
         raise ValueError('Output cannot be inside input project')
     output.mkdir(parents=True, exist_ok=True)
     try:
-        exporter.prepare_export(task, str(output), image_size=task.image_size)
+        exporter.prepare_export(task, str(output), image_size=task.image_size, seed_points=task.seed_points)
         images = output / 'images'
         images.mkdir(exist_ok=True)
         for item in json.loads((output / 'images.json').read_text()):
@@ -148,7 +153,7 @@ def prepare(project, output):
         (output / 'images.json').unlink()
         report = {'input_format': 'webodm-assets', 'task_id': task.manifest.get('task_id'),
                   'exporter_revision': EXPORTER_REVISION, 'rtc_offset': task.rtc_offset,
-                  'image_size': task.image_size, 'image_count': len(task.images),
+                  'image_size': task.image_size, 'seed_points': task.seed_points, 'image_count': len(task.images),
                   'sparse_point_count': count, 'duration_seconds': time.monotonic() - started,
                   'manifest_sha256': hashlib.sha256((task.project / 'webodm-input.json').read_bytes()).hexdigest()}
         return report

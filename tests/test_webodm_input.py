@@ -30,6 +30,8 @@ class InputTests(unittest.TestCase):
     def test_reject_invalid_inputs_before_copy(self):
         mutations = [lambda d: d.update(rtc_offset=[float('nan'), 0]),
                      lambda d: d.update(image_size=True),
+                     lambda d: d.update(seed_points=5000),
+                     lambda d: d.update(seed_points='125000'),
                      lambda d: d.update(cameras_path='../outside'),
                      lambda d: d['images'].append(d['images'][0].copy()),
                      lambda d: d.update(shots_path='photo.jpg/child')]

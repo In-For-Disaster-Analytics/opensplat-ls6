@@ -5,14 +5,9 @@ const crypto = require('node:crypto');
 const {UUID} = require('../config');
 const files = require('./files');
 const runner = require('./opensplatRunner');
+const {LEVERS, settings, effective, trainingMatches} = require('./settings');
 const STATUS = Object.freeze({QUEUED: 10, RUNNING: 20, FAILED: 30, COMPLETED: 40, CANCELED: 50});
 const TERMINAL = new Set([STATUS.FAILED, STATUS.COMPLETED, STATUS.CANCELED]);
-function settings(value) {
-    if (!value || Object.keys(value).some(key => !['num_iterations', 'image_size'].includes(key))) throw new Error('Invalid training settings');
-    const {num_iterations, image_size} = value;
-    if (!Number.isInteger(num_iterations) || num_iterations < 1 || num_iterations > 30000 || !Number.isInteger(image_size) || image_size < 0 || image_size > 4096 || (image_size > 0 && image_size < 16)) throw new Error('Invalid training settings');
-    return {num_iterations, image_size};
-}
 function requestBody(body, config) {
     if (!body || Object.keys(body).some(key => !['run_id', 'source_task_id', 'manifest_sha256', 'settings', 'set-uuid'].includes(key))) throw new Error('Unknown task field');
     if (body.run_id !== config.runId || body['set-uuid'] !== config.taskId || !UUID.test(body.source_task_id || '') || !/^[a-f0-9]{64}$/.test(body.manifest_sha256 || '')) throw new Error('Task identity does not match this allocation');
@@ -86,7 +81,7 @@ class Task {
         const manifest = files.regular(input, 'webodm-input.json', 8 * 1024 * 1024);
         if (await files.hash(manifest.path) !== request.manifest_sha256) throw new Error('Input manifest checksum mismatch');
         const data = JSON.parse(fs.readFileSync(manifest.path, 'utf8'));
-        if (data.schema_version !== 1 || data.input_format !== 'webodm-assets' || data.task_id !== request.source_task_id || data.image_size !== request.settings.image_size) throw new Error('Input manifest identity/settings mismatch');
+        if (data.schema_version !== 1 || data.input_format !== 'webodm-assets' || data.task_id !== request.source_task_id || data.image_size !== request.settings.image_size || (data.seed_points ?? LEVERS.seed_points.default) !== effective(request.settings).seed_points) throw new Error('Input manifest identity/settings mismatch');
         if (!Array.isArray(data.images) || !data.images.length || data.images.length > this.config.maxImages) throw new Error('Invalid image count');
         if (!Array.isArray(data.rtc_offset) || data.rtc_offset.length !== 2 || !data.rtc_offset.every(Number.isFinite)) throw new Error('Invalid coordinate offset');
         const seen = new Set(), names = new Set();
@@ -169,7 +164,7 @@ class Task {
         const provenanceFile = files.regular(output, `opensplat-${this.config.jobId}.manifest.json`, 8 * 1024 * 1024);
         const provenance = JSON.parse(fs.readFileSync(provenanceFile.path, 'utf8'));
         const sha256 = await files.hash(ply.path);
-        if (provenance.tapis_job_uuid !== this.config.jobId || provenance.app?.id !== this.config.appId || provenance.app?.version !== this.config.appVersion || provenance.preparation?.task_id !== request.source_task_id || provenance.num_iterations !== request.settings.num_iterations || provenance.output?.sha256 !== sha256 || provenance.output?.bytes !== ply.stat.size) throw new Error('Training artifact provenance mismatch');
+        if (provenance.tapis_job_uuid !== this.config.jobId || provenance.app?.id !== this.config.appId || provenance.app?.version !== this.config.appVersion || provenance.preparation?.task_id !== request.source_task_id || provenance.num_iterations !== request.settings.num_iterations || !trainingMatches(provenance.training, effective(request.settings)) || provenance.output?.sha256 !== sha256 || provenance.output?.bytes !== ply.stat.size) throw new Error('Training artifact provenance mismatch');
         const prefix = Buffer.alloc(Math.min(ply.stat.size, 1024 * 1024));
         const fd = fs.openSync(ply.path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
         try { fs.readSync(fd, prefix, 0, prefix.length, 0); } finally { fs.closeSync(fd); }

@@ -80,7 +80,7 @@ test('API requires the worker capability and advertises the fixed profile', asyn
         assert.deepEqual(info.capabilities, ['opensplat-webodm-v1']);
         assert.equal(info.maxConcurrency, 1);
         const options = await (await s.call('/options')).json();
-        assert.deepEqual(options.map(o => o.name), ['num_iterations', 'image_size']);
+        assert.deepEqual(options.map(o => o.name), ['num_iterations', 'image_size', 'sh_degree', 'max_gaussians', 'densify_until', 'seed_points', 'validate']);
     } finally { s.close(); }
 });
 
@@ -99,6 +99,10 @@ test('rejects invalid identity, settings and unknown fields', async () => {
             {settings: {num_iterations: 0, image_size: 1920}}, {settings: {num_iterations: 30001, image_size: 1920}},
             {settings: {num_iterations: 10, image_size: 5}}, {settings: {num_iterations: 10, image_size: 4097}},
             {settings: {num_iterations: 10, image_size: 1920, extra: 1}}, {manifest_sha256: 'zz'},
+            {settings: {image_size: 1920}}, {settings: {num_iterations: 10, image_size: 1920, sh_degree: 4}},
+            {settings: {num_iterations: 10, image_size: 1920, max_gaussians: 50000}}, {settings: {num_iterations: 10, image_size: 1920, densify_until: 50}},
+            {settings: {num_iterations: 10, image_size: 1920, seed_points: 5000}}, {settings: {num_iterations: 10, image_size: 1920, validate: 2}},
+            {settings: {num_iterations: 10, image_size: 1920, sh_degree: '3'}},
             {callback_url: 'http://evil.example'}, {command: 'rm -rf /'}]) {
             const response = await s.call('/task/new', {method: 'POST', body: {...f.body, ...patch}});
             assert.equal(response.status, 400, JSON.stringify(patch));
@@ -179,6 +183,35 @@ test('failed process never publishes artifacts and download is allowlisted', asy
         assert.match(text, /boom/);
         assert.doesNotMatch(text, /hunter2|abc\.def/);
     } finally { s.close(); }
+});
+
+test('training levers reach the launcher, are echoed back unchanged, and a mismatched seed count is refused', async () => {
+    const {settings, effective} = require('../libs/settings');
+    // Optional levers may be omitted (older WebODM) and are returned exactly as sent, never normalised.
+    assert.deepEqual(settings({num_iterations: 10, image_size: 1920}), {num_iterations: 10, image_size: 1920});
+    assert.deepEqual(settings({image_size: 0, num_iterations: 10, validate: 1, sh_degree: 2}), {num_iterations: 10, image_size: 0, sh_degree: 2, validate: 1});
+    assert.equal(effective({num_iterations: 10, image_size: 1920}).max_gaussians, 5000000);
+    const f = fixture('echo "LEVERS it=$2 sh=$OPENSPLAT_SH_DEGREE mg=$OPENSPLAT_MAX_GAUSSIANS du=$OPENSPLAT_DENSIFY_UNTIL val=$OPENSPLAT_VALIDATE" >&2\n' + SUCCESS);
+    const body = {...f.body, settings: {num_iterations: 100, image_size: 1920, sh_degree: 2, max_gaussians: 300000, densify_until: 4000, validate: 1}};
+    const s = await serve(f);
+    try {
+        assert.equal((await s.call('/task/new', {method: 'POST', body})).status, 200);
+        await s.task.done;
+        assert.equal(s.task.info().status.code, STATUS.COMPLETED);
+        const lines = (await (await s.call(`/task/${TASK}/output?line=0`)).json()).join('\n');
+        assert.match(lines, /LEVERS it=100 sh=2 mg=300000 du=4000 val=1/);
+        const manifest = JSON.parse(fs.readFileSync(path.join(f.dirs.output, RUN, 'manifest.json'), 'utf8'));
+        assert.deepEqual(manifest.settings, body.settings);
+    } finally { s.close(); }
+    // A request asking for more seed points than the WebODM input manifest declares is refused before training.
+    const g = fixture('touch "$0.started"');
+    const t = await serve(g);
+    try {
+        const refused = await t.call('/task/new', {method: 'POST', body: {...g.body, settings: {...g.body.settings, seed_points: 500000}}});
+        assert.equal(refused.status, 400);
+        assert.match((await refused.json()).error, /settings mismatch/);
+        assert.equal(fs.existsSync(g.config.launcher + '.started'), false);
+    } finally { t.close(); }
 });
 
 test('provenance mismatch is rejected even when the process exits zero', async () => {

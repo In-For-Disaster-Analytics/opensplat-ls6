@@ -1,6 +1,7 @@
 'use strict';
 const {spawn} = require('node:child_process');
 const path = require('node:path');
+const {effective} = require('./settings');
 // This is operator configuration, not task input. Never inherit the user JWT or
 // callback/API credentials into preparation, Apptainer or OpenSplat.
 const ALLOWED = new Set(['PATH', 'HOME', 'USER', 'LANG', 'LC_ALL', 'TMPDIR', 'SCRATCH', 'LD_LIBRARY_PATH',
@@ -27,8 +28,12 @@ function environment(config, input, work) {
     return env;
 }
 function start(config, request, input, work) {
-    return spawn('bash', [config.launcher, input, String(request.settings.num_iterations)], {
-        cwd: work, env: environment(config, input, work), detached: true,
+    const wanted = effective(request.settings);
+    const env = Object.assign(environment(config, input, work), {
+        OPENSPLAT_SH_DEGREE: String(wanted.sh_degree), OPENSPLAT_MAX_GAUSSIANS: String(wanted.max_gaussians),
+        OPENSPLAT_DENSIFY_UNTIL: String(wanted.densify_until), OPENSPLAT_VALIDATE: String(wanted.validate)});
+    return spawn('bash', [config.launcher, input, String(wanted.num_iterations)], {
+        cwd: work, env, detached: true,
         stdio: ['ignore', 'pipe', 'pipe']
     });
 }

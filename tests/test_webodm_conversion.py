@@ -97,12 +97,30 @@ class ConversionTests(unittest.TestCase):
             m=json.loads((root/'webodm-input.json').read_text());m['point_cloud_path']='cloud.ply'; (root/'webodm-input.json').write_text(json.dumps(m))
             out=Path(tmp)/'out'; report=preparation.prepare(root,out)
             self.assertEqual(report['sparse_point_count'],1)
+            self.assertEqual(report['seed_points'],125000)
             with Image.open(out/'images/a.jpg') as im: self.assertEqual(im.size,(10,5))
             points=(out/'sparse/0/points3D.bin').read_bytes()
             np.testing.assert_allclose(struct.unpack_from('<3d',points,16),[1,2,3],atol=1e-6)
             self.assertEqual(struct.unpack_from('<3B',points,40),(12,24,36))
             self.assertTrue((out/'sparse/0/cameras.bin').is_file())
             self.assertTrue((out/'sparse/0/images.bin').is_file())
+
+    def test_seed_points_come_from_the_manifest_and_are_bounded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/'source'; manifest = self.fixture(root)
+            self.assertEqual(preparation.ManifestTask(root).seed_points, 125000)
+            manifest['seed_points'] = 500000; (root/'webodm-input.json').write_text(json.dumps(manifest))
+            self.assertEqual(preparation.ManifestTask(root).seed_points, 500000)
+            seen = {}
+            original = preparation.exporter.prepare_export
+            preparation.exporter.prepare_export = lambda task, out, **kw: seen.update(kw) or (_ for _ in ()).throw(RuntimeError('stop'))
+            try:
+                with self.assertRaises(RuntimeError): preparation.prepare(root, Path(tmp)/'out')
+            finally: preparation.exporter.prepare_export = original
+            self.assertEqual(seen, {'image_size': 10, 'seed_points': 500000})
+            for bad in (9999, 2000001, '125000', 125000.0):
+                manifest['seed_points'] = bad; (root/'webodm-input.json').write_text(json.dumps(manifest))
+                with self.assertRaises(ValueError): preparation.ManifestTask(root)
 
     @unittest.skipUnless(shutil.which('pdal'), 'PDAL is required for runtime integration test')
     def test_empty_cloud_aborts_preparation(self):
