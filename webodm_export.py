@@ -327,8 +327,10 @@ def prepare_export(task, output_dir, image_size=0, progress_callback=None, seed_
                 logger.warning("Cannot compute point cloud extent for %s (%s), skipping sampling" % (laz_file, str(e)))
 
             # Start sampling the point cloud; it will complete
-            # while we resize the images
-            tmpdir = tempfile.mkdtemp(prefix='splats_')
+            # while we resize the images. The scratch file lives next to the output on purpose:
+            # under Apptainer --containall the default /tmp is a small in-memory filesystem, and
+            # a sampled cloud that outgrows it is silently cut short by the writer.
+            tmpdir = tempfile.mkdtemp(prefix='splats_', dir=output_dir)
             ply_file = os.path.join(tmpdir, 'points.ply')
             cmd = [pdal_bin, 'translate', '-i', laz_file, '-o', ply_file]
             if sample > 0:
@@ -366,6 +368,15 @@ def prepare_export(task, output_dir, image_size=0, progress_callback=None, seed_
             for dim in ('x', 'y', 'z', 'red', 'green', 'blue'):
                 if dim not in names:
                     raise ValueError("PLY file is missing the %s dimension" % dim)
+
+            # Fail with the reason before reading: a body shorter than the header declares means the
+            # writer ran out of space (pdal exits 0 when its output stream fails).
+            body_offset = fin.tell()
+            expected = body_offset + count * dt.itemsize
+            actual = os.path.getsize(ply_file)
+            if actual < expected:
+                raise ValueError("Truncated PLY file: %d of %d bytes for %d points; the temporary filesystem was probably full" %
+                                 (actual, expected, count))
 
             out_dt = np.dtype([('id', '<u8'), ('xyz', '<f8', (3, )), ('rgb', 'u1', (3, )),
                                ('error', '<f8'), ('track_len', '<u8')])
