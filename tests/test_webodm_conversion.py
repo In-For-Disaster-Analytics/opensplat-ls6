@@ -132,6 +132,38 @@ class ConversionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 preparation.prepare(root,Path(tmp)/'out')
 
+    def test_sampled_cloud_is_written_next_to_the_output_and_a_short_body_is_named(self):
+        # Run 2dd68846 (2026-12-01): under Apptainer --containall /tmp is a small tmpfs; pdal exited 0 with a
+        # PLY shorter than its header and the reader only said "Truncated PLY file". The scratch file now
+        # lives in the output directory and the size check explains the shortfall before reading.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/'source'; self.fixture(root)
+            out = Path(tmp)/'out'; out.mkdir()
+            task = preparation.ManifestTask(root)
+            written = {}
+            header = (b'ply\nformat binary_little_endian 1.0\nelement vertex 10\nproperty double x\nproperty double y\n'
+                      b'property double z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n')
+            class FakePdal:
+                returncode = 0
+                def __init__(self, cmd, **_):
+                    written['ply'] = cmd[cmd.index('-o') + 1]
+                    with open(written['ply'], 'wb') as f:
+                        f.write(header + b'\0' * (3 * 27))   # 3 of the 10 declared points
+                def communicate(self): return (b'', b'')
+                def poll(self): return 0
+                def wait(self, *_): return 0
+                def kill(self): pass
+            with patch.object(exporter.shutil, 'which', return_value='/usr/bin/pdal'), \
+                 patch.object(exporter.subprocess, 'run', side_effect=Exception('no pdal info')), \
+                 patch.object(exporter.subprocess, 'Popen', FakePdal):
+                with self.assertRaises(ValueError) as caught:
+                    exporter.prepare_export(task, str(out), image_size=10, seed_points=125000)
+            message = str(caught.exception)
+            self.assertIn('Truncated PLY file', message)
+            self.assertIn('%d of %d bytes for 10 points' % (len(header) + 81, len(header) + 270), message)
+            self.assertIn('temporary filesystem', message)
+            self.assertTrue(written['ply'].startswith(str(out) + '/'), written['ply'])
+
     def test_resize_failure_propagates(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(Exception):
